@@ -901,7 +901,7 @@ class OperationsController extends Controller
             $records = $extraction['records'];
 
             if (empty($records)) {
-                return back()->with('error', 'No attendance rows were detected in the PDF. Upload a supported biometric Timesheet Report or Civil Service Form 48 Daily Time Record.');
+                return back()->with('error', 'No attendance rows were detected in the PDF. Upload a supported biometric Timesheet Report, ASP Daily Time Record, or Civil Service Form 48.');
             }
 
             // ------------------------------------------------------------------
@@ -909,7 +909,8 @@ class OperationsController extends Controller
             // of querying the database per-record (which caused the 30-second
             // timeout on large PDFs).
             // ------------------------------------------------------------------
-            $allEmployees = Employee::all();
+            $allEmployees = Employee::with('department')->get();
+            $employeeMatcher = new EmployeeRecordMatcher($allEmployees);
 
             // Build lookup maps for fast matching
             $byExactId = $allEmployees->keyBy('employee_id');
@@ -934,12 +935,14 @@ class OperationsController extends Controller
             $matchedDates = [];
 
             foreach ($records as $record) {
-                $employee = $this->findEmployeeInMemory(
-                    $record,
-                    $byExactId,
-                    $byNormalizedId,
-                    $byNameIndex
-                );
+                $employee = $extraction['format'] === 'asp_daily_time_record'
+                    ? $employeeMatcher->matchAspByName($record)
+                    : $this->findEmployeeInMemory(
+                        $record,
+                        $byExactId,
+                        $byNormalizedId,
+                        $byNameIndex
+                    );
 
                 if (! $employee) {
                     $skipped++;

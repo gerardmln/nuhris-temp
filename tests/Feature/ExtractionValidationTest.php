@@ -42,6 +42,26 @@ class ExtractionValidationTest extends TestCase
         return new UploadedFile($path, 'timesheet_august.pdf', 'application/pdf', null, true);
     }
 
+    private function aspDailyTimeRecordPdf(): UploadedFile
+    {
+        $lines = [
+            'NU LIPA',
+            'Maala, Emmanuel PName :',
+            'DAILY TIME RECORD',
+            'Position :',
+            'Department :',
+            'ASP',
+            'From : 11/1/26 To : 11/30/26',
+            '4:42 pm9 - Nov 7:26 amMon 0.43 0.70 4:42 pm9 - Nov 7:26 amMon 0.43 0.70',
+        ];
+        $html = '<html><body>'.implode('', array_map(fn ($line) => '<div>'.e($line).'</div>', $lines)).'</body></html>';
+
+        $path = tempnam(sys_get_temp_dir(), 'asp-dtr').'.pdf';
+        file_put_contents($path, Pdf::loadHTML($html)->output());
+
+        return new UploadedFile($path, 'asp_november.pdf', 'application/pdf', null, true);
+    }
+
     /**
      * Ground truth with one wrong time-out (row 3) and one row the PDF does not contain (row 6).
      */
@@ -175,6 +195,50 @@ class ExtractionValidationTest extends TestCase
                     && $stats['pages'] === 1);
 
             $this->assertSame(3, AttendanceRecord::query()->count(), $route);
+        }
+    }
+
+    public function test_asp_daily_time_record_matches_by_name_without_changing_faculty_records(): void
+    {
+        $aspDepartment = Department::query()->create(['name' => 'ASP']);
+        $facultyDepartment = Department::query()->create(['name' => 'SACE']);
+
+        $aspEmployee = Employee::query()->create([
+            'employee_id' => 'ASP-EMP-001',
+            'first_name' => 'Emmanuel P',
+            'last_name' => 'Maala',
+            'email' => 'emmanuel.maala.asp@example.com',
+            'employment_type' => 'Admin Support Personnel',
+            'department_id' => $aspDepartment->id,
+            'position' => 'Office Staff',
+        ]);
+        $facultyEmployee = Employee::query()->create([
+            'employee_id' => 'FAC-EMP-001',
+            'first_name' => 'Emmanuel P',
+            'last_name' => 'Maala',
+            'email' => 'emmanuel.maala.faculty@example.com',
+            'employment_type' => 'Faculty',
+            'department_id' => $facultyDepartment->id,
+            'position' => 'Instructor',
+        ]);
+
+        foreach ([[User::TYPE_ADMIN, 'admin.dtr.upload'], [User::TYPE_HR, 'biometrics.upload']] as [$userType, $route]) {
+            AttendanceRecord::query()->delete();
+
+            $this->withSession(['privacy_notice_acknowledged_version' => config('privacy.notice_version')])
+                ->actingAs(User::factory()->create(['user_type' => $userType]))
+                ->post(route($route), ['biometrics_file' => $this->aspDailyTimeRecordPdf()])
+                ->assertSessionHas('import_stats', fn (array $stats) => $stats['imported'] === 1
+                    && $stats['format'] === 'ASP Daily Time Record'
+                    && $stats['rows_extracted'] === 1);
+
+            $this->assertDatabaseHas('attendance_records', [
+                'employee_id' => $aspEmployee->id,
+                'record_date' => '2026-11-09',
+                'time_in' => '07:26:00',
+                'time_out' => '16:42:00',
+            ]);
+            $this->assertDatabaseMissing('attendance_records', ['employee_id' => $facultyEmployee->id]);
         }
     }
 

@@ -10,6 +10,17 @@
     $cancelRoute = $cancelRoute ?? route('employees.index');
 @endphp
 
+@if ($errors->any())
+    <div role="alert" class="mb-5 rounded-md border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+        <p class="font-semibold">The employee could not be saved. Please correct the following:</p>
+        <ul class="mt-2 list-inside list-disc">
+            @foreach ($errors->all() as $error)
+                <li>{{ $error }}</li>
+            @endforeach
+        </ul>
+    </div>
+@endif
+
 <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
     @if ($isEdit || $showEmployeeIdInput)
         <div>
@@ -103,7 +114,7 @@
     </div>
 
     <div data-employee-field="ranking">
-        <label for="ranking" class="mb-1 block text-sm font-semibold text-slate-700">Level</label>
+        <label for="ranking" class="mb-1 block text-sm font-semibold text-slate-700">Level <span data-employee-required="ranking" class="hidden text-red-600">*</span></label>
         <select id="ranking" name="ranking" data-employee-control="ranking" class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-400 focus:outline-none">
             <option value="">N/A</option>
             @foreach ($facultyRankings as $ranking)

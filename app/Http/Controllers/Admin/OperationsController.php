@@ -527,10 +527,11 @@ class OperationsController extends Controller
             if (empty($records)) {
                 $this->logAudit('CREATE', 'DTR', 'Failed to import biometric PDF. No attendance rows were detected.', 'Failed');
 
-                return back()->with('error', 'No attendance rows were detected in the PDF. Upload a supported biometric Timesheet Report or Civil Service Form 48 Daily Time Record.');
+                return back()->with('error', 'No attendance rows were detected in the PDF. Upload a supported biometric Timesheet Report, ASP Daily Time Record, or Civil Service Form 48.');
             }
 
-            $allEmployees = Employee::all();
+            $allEmployees = Employee::with('department')->get();
+            $employeeMatcher = new EmployeeRecordMatcher($allEmployees);
             $byExactId = $allEmployees->keyBy('employee_id');
             $byNormalizedId = [];
             $byNameIndex = [];
@@ -552,7 +553,9 @@ class OperationsController extends Controller
             $matchedDates = [];
 
             foreach ($records as $record) {
-                $employee = $this->findEmployeeInMemory($record, $byExactId, $byNormalizedId, $byNameIndex);
+                $employee = $extraction['format'] === 'asp_daily_time_record'
+                    ? $employeeMatcher->matchAspByName($record)
+                    : $this->findEmployeeInMemory($record, $byExactId, $byNormalizedId, $byNameIndex);
 
                 if (! $employee) {
                     $skipped++;

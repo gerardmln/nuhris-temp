@@ -178,10 +178,17 @@ class EmployeeController extends Controller
     public function edit(Request $request, Employee $employee): View
     {
         Department::ensureConfiguredSchoolsExist();
+        $employee->loadMissing('department');
+        $departments = Department::query()->facultySchools()->orderBy('name')->get();
+
+        if ($employee->department && ! $departments->contains('id', $employee->department->id)) {
+            $departments->push($employee->department);
+            $departments = $departments->sortBy('name')->values();
+        }
 
         return view('hr.employees.edit', array_merge([
             'employee' => $employee,
-            'departments' => Department::query()->facultySchools()->orderBy('name')->get(),
+            'departments' => $departments,
             'returnQuery' => $this->employeeListQuery($request),
         ], $this->formOptions()));
     }

@@ -19,6 +19,7 @@ class BiometricPdfParser
     public const FORMAT_LABELS = [
         'civil_service' => 'Civil Service Form 48 (Daily Time Record)',
         'nu_lipa' => 'NU Lipa Timesheet Report',
+        'asp_daily_time_record' => 'ASP Daily Time Record',
         'tabular' => 'Tabular report',
         'block' => 'Block report',
         'generic' => 'Generic fallback',
@@ -52,6 +53,23 @@ class BiometricPdfParser
         $lines = array_map('trim', $lines);
         $lines = array_values(array_filter($lines, fn ($line) => $line !== ''));
         $this->currentParseEmployee = null;
+
+        if (
+            preg_match('/DAILY\s+TIME\s+RECORD/i', $text)
+            && preg_match('/Department\s*:/i', $text)
+            && preg_match('/\bASP\b/i', $text)
+            && preg_match('/From\s*:/i', $text)
+        ) {
+            $records = $this->parseAspDailyTimeRecordFormat($lines);
+
+            if (! empty($records)) {
+                return [
+                    'records' => $records,
+                    'format' => 'asp_daily_time_record',
+                    'format_label' => self::FORMAT_LABELS['asp_daily_time_record'],
+                ];
+            }
+        }
 
         $parsers = [
             'civil_service' => fn () => $this->parseCivilServiceDtrFormat($lines),
@@ -208,6 +226,110 @@ class BiometricPdfParser
         }
 
         return $records;
+    }
+
+    /**
+     * Parse the NU Lipa ASP "DAILY TIME RECORD" export. The PDF has no
+     * employee ID in its rows, and its extracted punch rows can place times
+     * before or after a day label.
+     */
+    private function parseAspDailyTimeRecordFormat(array $lines): array
+    {
+        $records = [];
+        $employeeName = null;
+        $year = null;
+        $lastDateKey = null;
+        $pendingTimes = [];
+
+        foreach ($lines as $line) {
+            if (preg_match('/From\s*:\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i', $line, $periodMatch)) {
+                try {
+                    $year = (int) Carbon::parse($periodMatch[1])->year;
+                } catch (\Throwable) {
+                    $year = null;
+                }
+            }
+
+            if (preg_match('/^(.*?)\s*Name\s*:\s*(.*?)$/i', $line, $nameMatch)) {
+                $candidate = trim($nameMatch[1]);
+                if ($candidate === '') {
+                    $candidate = trim($nameMatch[2]);
+                }
+                $candidate = preg_replace('/^(?:Employee\s*:\s*)/i', '', $candidate) ?? $candidate;
+
+                if ($candidate !== '') {
+                    $employeeName = $candidate;
+                    $lastDateKey = null;
+                    $pendingTimes = [];
+                }
+
+                continue;
+            }
+
+            if (! $employeeName || ! $year) {
+                continue;
+            }
+
+            preg_match_all('/\d{1,2}:\d{2}\s*(?:am|pm)/i', $line, $timeMatches);
+            $times = $timeMatches[0] ?? [];
+
+            if (preg_match('/(?<!\d)(\d{1,2})\s*-\s*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s*(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)?/i', $line, $dateMatch)) {
+                $monthText = strtolower($dateMatch[2]);
+                $month = $monthText === 'sept' ? 9 : Carbon::parse($dateMatch[2])->month;
+                $day = (int) $dateMatch[1];
+
+                if (! checkdate($month, $day, $year)) {
+                    $lastDateKey = null;
+
+                    continue;
+                }
+
+                $date = Carbon::createFromDate($year, $month, $day)->toDateString();
+                $lastDateKey = mb_strtolower($employeeName).'|'.$date;
+                $records[$lastDateKey] ??= [
+                    'employee_id' => '',
+                    'name' => $employeeName,
+                    'date' => $date,
+                    'times' => [],
+                ];
+                $records[$lastDateKey]['times'] = [...$pendingTimes, ...$records[$lastDateKey]['times'], ...$times];
+                $pendingTimes = [];
+
+                continue;
+            }
+
+            if (! empty($times)) {
+                if ($lastDateKey !== null && isset($records[$lastDateKey])) {
+                    $records[$lastDateKey]['times'] = [...$records[$lastDateKey]['times'], ...$times];
+                } else {
+                    $pendingTimes = [...$pendingTimes, ...$times];
+                }
+            }
+        }
+
+        $parsedRecords = [];
+
+        foreach ($records as $record) {
+            if (empty($record['times'])) {
+                continue;
+            }
+
+            $times = array_values(array_unique(array_map(
+                fn (string $time): string => $this->normalizeTime($time),
+                $record['times']
+            )));
+            sort($times);
+
+            $parsedRecords[] = [
+                'employee_id' => '',
+                'name' => $record['name'],
+                'date' => $record['date'],
+                'time_in' => $times[0],
+                'time_out' => count($times) > 1 ? end($times) : null,
+            ];
+        }
+
+        return $parsedRecords;
     }
 
     private function parseTabularFormat(array $lines): array

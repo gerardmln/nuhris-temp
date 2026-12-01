@@ -61,6 +61,46 @@ TEXT
         $this->assertSame('12:00', $records[1]['time_out']);
     }
 
+    public function test_parser_reads_asp_daily_time_record_with_duplicate_copies(): void
+    {
+        $result = app(BiometricPdfParser::class)->parseText(<<<'TEXT'
+NU LIPA
+Maala, Emmanuel PName :
+DAILY TIME RECORD
+Department :
+ASP
+From : 11/1/26 To : 11/30/26
+UTOut 2In 2Out 1In 1DaysDate
+4:42 pm9 - Nov 7:26 amMon 0.43 0.70 4:42 pm9 - Nov 7:26 amMon 0.43 0.70
+7:27 am10 - NovTue 8.00 7:27 am10 - NovTue 8.00
+Maala, Emmanuel PName :
+DAILY TIME RECORD
+Department :
+ASP
+From : 11/1/26 To : 11/30/26
+4:42 pm9 - Nov 7:26 amMon 0.43 0.70
+TEXT
+        );
+
+        $this->assertSame('asp_daily_time_record', $result['format']);
+        $this->assertSame([
+            [
+                'employee_id' => '',
+                'name' => 'Maala, Emmanuel P',
+                'date' => '2026-11-09',
+                'time_in' => '07:26',
+                'time_out' => '16:42',
+            ],
+            [
+                'employee_id' => '',
+                'name' => 'Maala, Emmanuel P',
+                'date' => '2026-11-10',
+                'time_in' => '07:27',
+                'time_out' => null,
+            ],
+        ], $result['records']);
+    }
+
     private function parse(string $text): array
     {
         return app(BiometricPdfParser::class)->parseText($text)['records'];

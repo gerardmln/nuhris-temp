@@ -97,7 +97,8 @@ class EmployeeControllerTest extends TestCase
         $this->get(route('admin.employees.edit', ['employee' => $employee] + $filters))
             ->assertOk()
             ->assertSee(route('admin.employees.index', $filters))
-            ->assertSee(route('admin.employees.update', ['employee' => $employee] + $filters));
+            ->assertSee(route('admin.employees.update', ['employee' => $employee] + $filters))
+            ->assertSee('novalidate', false);
 
         $this->put(route('admin.employees.update', ['employee' => $employee] + $filters), [
             'employee_id' => $employee->employee_id,

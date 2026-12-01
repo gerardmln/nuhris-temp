@@ -106,7 +106,7 @@
             return Boolean(selected && selected.value !== '' && normalize(selected.textContent).startsWith('shs'));
         }
 
-        function positionMatchesCategory(option, category, departmentIsShs) {
+        function positionMatchesCategory(option, category, departmentIsShs, departmentSelected) {
             const optionCategory = option.dataset.employmentCategory || '';
             const isPartTimeOption = isPartTimeFacultyValue(option.value);
 
@@ -115,14 +115,16 @@
             // Faculty positions follow the chosen department: SHS gets the
             // "(SHS)" positions, every college school gets the rest.
             if (category === 'faculty') {
-                return optionCategory === 'faculty' && !isPartTimeOption && isShsPosition(option.value) === departmentIsShs;
+                return optionCategory === 'faculty'
+                    && !isPartTimeOption
+                    && (!departmentSelected || isShsPosition(option.value) === departmentIsShs);
             }
             if (category === 'asp') return optionCategory === 'asp';
 
             return optionCategory === category;
         }
 
-        function filterPositionOptions(positionControl, employmentType, departmentIsShs) {
+        function filterPositionOptions(positionControl, employmentType, departmentIsShs, departmentSelected) {
             if (!positionControl) return;
 
             const category = employmentCategory(employmentType);
@@ -136,7 +138,7 @@
                     return;
                 }
 
-                const matches = positionMatchesCategory(option, category, departmentIsShs);
+                const matches = positionMatchesCategory(option, category, departmentIsShs, departmentSelected);
                 option.hidden = !matches;
                 option.disabled = !matches;
 
@@ -184,13 +186,16 @@
                 departmentHidden.disabled = true;
             }
 
-            // Position appears once its prerequisites are chosen. Unknown legacy
-            // employee types keep the old behaviour of listing every position.
+            // Keep saved positions visible until their department can be selected.
             const positionReady = category === 'asp'
-                || (needsDepartment && (departmentControl?.value ?? '') !== '')
+                || (needsDepartment && (
+                    (departmentControl?.value ?? '') !== ''
+                    || (positionControl?.value ?? '') !== ''
+                ))
                 || (category === '' && employmentType !== '');
 
-            filterPositionOptions(positionControl, employmentType, isShsDepartment(departmentControl));
+            const departmentSelected = (departmentControl?.value ?? '') !== '';
+            filterPositionOptions(positionControl, employmentType, isShsDepartment(departmentControl), departmentSelected);
 
             if (positionControl) {
                 setFieldVisible(positionField, positionReady);
@@ -204,6 +209,7 @@
             const position = positionControl?.value ?? '';
             const rankingField = getField(form, 'ranking');
             const rankingControl = getControl(form, 'ranking');
+            const rankingRequiredIndicator = form.querySelector('[data-employee-required="ranking"]');
             const employmentStatusControl = getControl(form, 'employment_status');
             const employmentStatusField = getField(form, 'employment_status');
             const employmentStatusHidden = getControl(form, 'employment_status_hidden');
@@ -215,6 +221,7 @@
                 filterRankingOptions(rankingControl, position);
                 setFieldVisible(rankingField, needsRanking);
                 rankingControl.required = needsRanking;
+                rankingRequiredIndicator?.classList.toggle('hidden', !needsRanking);
 
                 if (!needsRanking) {
                     rankingControl.value = '';

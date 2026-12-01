@@ -14,6 +14,8 @@ use Illuminate\Support\Collection;
  */
 class EmployeeRecordMatcher
 {
+    private Collection $employees;
+
     private Collection $byExactId;
 
     /** @var array<string, Employee> */
@@ -24,6 +26,7 @@ class EmployeeRecordMatcher
 
     public function __construct(Collection $employees)
     {
+        $this->employees = $employees;
         $this->byExactId = $employees->keyBy('employee_id');
 
         foreach ($employees as $employee) {
@@ -38,6 +41,59 @@ class EmployeeRecordMatcher
     public function match(array $record): ?Employee
     {
         return self::find($record, $this->byExactId, $this->byNormalizedId, $this->byNameIndex);
+    }
+
+    /**
+     * Match an ASP DTR name without consulting the PDF's employee ID.
+     *
+     * @param  array{employee_id?:?string, name?:?string}  $record
+     */
+    public function matchAspByName(array $record): ?Employee
+    {
+        if (empty($record['name'])) {
+            return null;
+        }
+
+        $matches = $this->employees
+            ->filter(fn (Employee $employee): bool => $this->isAspEmployee($employee))
+            ->filter(fn (Employee $employee): bool => $this->matchesName($record['name'], $employee))
+            ->values();
+
+        return $matches->count() === 1 ? $matches->first() : null;
+    }
+
+    private function isAspEmployee(Employee $employee): bool
+    {
+        return strcasecmp(trim((string) $employee->employment_type), 'Admin Support Personnel') === 0
+            || strcasecmp(trim((string) $employee->department?->name), 'ASP') === 0;
+    }
+
+    private function matchesName(string $name, Employee $employee): bool
+    {
+        $name = trim($name);
+        $storedName = trim($employee->first_name.' '.$employee->last_name);
+
+        if ($this->normalizeName($name) === $this->normalizeName($storedName)) {
+            return true;
+        }
+
+        if (str_contains($name, ',')) {
+            [$lastName, $firstNames] = array_map('trim', explode(',', $name, 2));
+        } else {
+            $parts = preg_split('/\s+/', $name);
+            $lastName = (string) end($parts);
+            $firstNames = (string) reset($parts);
+        }
+
+        $firstName = (string) (preg_split('/\s+/', trim($firstNames))[0] ?? '');
+
+        return $this->normalizeName($lastName) === $this->normalizeName($employee->last_name)
+            && str_starts_with($this->normalizeName($employee->first_name), $this->normalizeName($firstName));
+    }
+
+    private function normalizeName(string $name): string
+    {
+        return preg_replace('/[^\p{L}\p{N}]+/u', '', mb_strtolower(trim($name))) ?? '';
     }
 
     /**

@@ -45,6 +45,16 @@ class UpdateEmployeeRequest extends FormRequest
     }
 
     /**
+     * List filters are kept in the edit form's action URL; validate only the
+     * submitted form data so a filter such as status=all is not treated as an
+     * employee field.
+     */
+    public function validationData(): array
+    {
+        return array_replace($this->getInputSource()->all(), $this->allFiles());
+    }
+
+    /**
      * Get the validation rules that apply to the request.
      *
      * @return array<string, \Illuminate\Contracts\Validation\ValidationRule|array<mixed>|string>

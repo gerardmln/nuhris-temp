@@ -9,7 +9,7 @@
     @endphp
 
     <div class="p-6">
-        <form method="POST" action="{{ route('admin.employees.update', ['employee' => $employee] + $returnQuery) }}" data-employee-form>
+        <form method="POST" action="{{ route('admin.employees.update', ['employee' => $employee] + $returnQuery) }}" data-employee-form novalidate>
             @csrf
             @method('PUT')
 
