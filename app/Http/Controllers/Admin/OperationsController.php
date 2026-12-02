@@ -742,6 +742,8 @@ class OperationsController extends Controller
                         $date,
                         $record?->time_in ? Carbon::parse($record->time_in)->format('H:i') : null,
                         $record?->time_out ? Carbon::parse($record->time_out)->format('H:i') : null,
+                        $record?->status,
+                        $record?->schedule_notes,
                     );
 
                     $statusLabel = match ($evaluation['schedule_status']) {

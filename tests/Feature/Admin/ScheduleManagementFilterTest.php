@@ -13,6 +13,36 @@ class ScheduleManagementFilterTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_schedule_search_returns_matching_employees(): void
+    {
+        $admin = User::factory()->create(['user_type' => User::TYPE_ADMIN]);
+        $department = Department::query()->create(['name' => 'ASP']);
+        Employee::query()->create([
+            'first_name' => 'Maria',
+            'last_name' => 'Padua',
+            'email' => 'maria.padua@example.com',
+            'employment_type' => 'Admin Support Personnel',
+            'position' => 'Asset Management Office',
+            'department_id' => $department->id,
+        ]);
+        Employee::query()->create([
+            'first_name' => 'John',
+            'last_name' => 'Smith',
+            'email' => 'john.smith@example.com',
+            'employment_type' => 'Admin Support Personnel',
+            'position' => 'Asset Management Office',
+            'department_id' => $department->id,
+        ]);
+
+        $this->withSession([
+            'privacy_notice_acknowledged_version' => config('privacy.notice_version'),
+        ])->actingAs($admin)
+            ->get(route('admin.schedules.index', ['search' => 'padua']))
+            ->assertOk()
+            ->assertSee('Maria Padua')
+            ->assertDontSee('John Smith');
+    }
+
     public function test_schedule_filters_are_preserved_when_editing_and_saving_a_schedule(): void
     {
         $admin = User::factory()->create(['user_type' => User::TYPE_ADMIN]);

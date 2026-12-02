@@ -229,7 +229,14 @@ class EmployeeScheduleService
     /**
      * @return array{schedule_status:string, schedule_notes:?string, scheduled_time_in:?string, scheduled_time_out:?string, tardiness_minutes:int, undertime_minutes:int, overtime_minutes:int, status:string}
      */
-    public function evaluateDailyRecord(Employee $employee, Carbon $date, ?string $timeIn, ?string $timeOut): array
+    public function evaluateDailyRecord(
+        Employee $employee,
+        Carbon $date,
+        ?string $timeIn,
+        ?string $timeOut,
+        ?string $attendanceStatus = null,
+        ?string $attendanceNotes = null,
+    ): array
     {
         $academicDayType = $this->academicCalendarDayType($date);
 
@@ -318,7 +325,15 @@ class EmployeeScheduleService
         $approvedLeave = $this->approvedLeaveForDate($employee, $date);
 
         if ($approvedLeave) {
-            return $this->evaluateApprovedLeaveRecord($employee, $approvedLeave, $date, $timeIn, $timeOut);
+            return $this->evaluateApprovedLeaveRecord(
+                $employee,
+                $approvedLeave,
+                $date,
+                $timeIn,
+                $timeOut,
+                $attendanceStatus,
+                $attendanceNotes,
+            );
         }
 
         if (! $submission) {
@@ -443,14 +458,22 @@ class EmployeeScheduleService
     /**
      * @return array{schedule_status:string, schedule_notes:?string, scheduled_time_in:?string, scheduled_time_out:?string, tardiness_minutes:int, undertime_minutes:int, overtime_minutes:int, status:string}
      */
-    private function evaluateApprovedLeaveRecord(Employee $employee, LeaveRequest $leave, Carbon $date, ?string $timeIn, ?string $timeOut): array
-    {
+    private function evaluateApprovedLeaveRecord(
+        Employee $employee,
+        LeaveRequest $leave,
+        Carbon $date,
+        ?string $timeIn,
+        ?string $timeOut,
+        ?string $attendanceStatus,
+        ?string $attendanceNotes,
+    ): array {
         $leaveMonitoring = app(LeaveMonitoringService::class);
         $leaveBalanceService = app(LeaveBalanceService::class);
         $policy = $leaveMonitoring->resolvePolicy((string) $leave->leave_type);
         $leaveLabel = $policy['label'] ?? trim((string) $leave->leave_type) ?: 'Leave';
         $storageType = $policy['storage_leave_type'] ?? $leaveLabel;
         $isRegular = $leaveMonitoring->isEligibleForAttendance($employee, $date);
+        $storedLeaveStatus = $this->storedApprovedLeaveStatus($attendanceStatus, $attendanceNotes);
 
         $status = 'present';
         $notes = 'Approved leave: '.$leaveLabel;
@@ -458,6 +481,9 @@ class EmployeeScheduleService
         if ($leaveBalanceService->isPartTimeEmployee($employee)) {
             $status = 'absent';
             $notes = 'Approved leave (part-time employee): '.$leaveLabel;
+        } elseif ($storedLeaveStatus !== null) {
+            $status = $storedLeaveStatus;
+            $notes = $attendanceNotes ?: $notes;
         } elseif (
             ! $leaveBalanceService->isDeductibleLeaveType($storageType)
             && ($policy['requires_regular'] ?? false)
@@ -488,6 +514,17 @@ class EmployeeScheduleService
             'overtime_minutes' => 0,
             'status' => $status,
         ];
+    }
+
+    private function storedApprovedLeaveStatus(?string $attendanceStatus, ?string $attendanceNotes): ?string
+    {
+        if (! in_array($attendanceStatus, ['present', 'absent'], true)) {
+            return null;
+        }
+
+        return preg_match('/^(?:Approved leave|Auto-fulfilled from approved leave)\b/i', trim((string) $attendanceNotes))
+            ? $attendanceStatus
+            : null;
     }
 
     public function mapDaysByIndex(iterable $days): array

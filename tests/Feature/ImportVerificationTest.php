@@ -9,6 +9,7 @@ use App\Models\LeaveBalance;
 use App\Models\LeaveRequest;
 use App\Models\User;
 use App\Services\EmployeeBulkImportService;
+use App\Services\EmployeeScheduleService;
 use App\Services\ImportVerificationService;
 use App\Services\LeaveMonitoringService;
 use Carbon\Carbon;
@@ -140,7 +141,7 @@ class ImportVerificationTest extends TestCase
         $this->assertSame('approved', LeaveRequest::query()->where('source_leave_id', 'L-1004')->value('status'));
     }
 
-    public function test_leave_upload_marks_employees_absent_without_eligible_credits(): void
+    public function test_approved_deductible_leave_requires_eligibility_and_available_credits(): void
     {
         $this->travelTo(Carbon::parse('2026-11-27 12:00:00'));
 
@@ -154,6 +155,17 @@ class ImportVerificationTest extends TestCase
             'position' => 'Instructor',
             'employment_type' => 'Faculty',
             'employment_status' => 'regular',
+            'hire_date' => '2024-11-27',
+        ]);
+        $earlyFaculty = Employee::query()->create([
+            'employee_id' => '26-0204',
+            'first_name' => 'New',
+            'last_name' => 'Faculty',
+            'email' => 'new-faculty@example.com',
+            'department_id' => $departmentId,
+            'position' => 'Instructor',
+            'employment_type' => 'Faculty',
+            'employment_status' => 'probationary',
             'hire_date' => '2025-11-28',
         ]);
         $asp = Employee::query()->create([
@@ -178,21 +190,105 @@ class ImportVerificationTest extends TestCase
             'employment_status' => 'probationary',
             'hire_date' => '2020-01-01',
         ]);
+        $existingAbsentRecord = AttendanceRecord::query()->create([
+            'employee_id' => $faculty->id,
+            'record_date' => '2026-11-27',
+            'time_in' => '08:05:00',
+            'status' => 'absent',
+            'schedule_notes' => 'No approved leave at import time',
+        ]);
+        $uncoveredAbsentRecord = AttendanceRecord::query()->create([
+            'employee_id' => $faculty->id,
+            'record_date' => '2026-11-28',
+            'status' => 'absent',
+        ]);
+        $noCreditAbsentRecord = AttendanceRecord::query()->create([
+            'employee_id' => $earlyFaculty->id,
+            'record_date' => '2026-11-27',
+            'status' => 'absent',
+        ]);
         $file = $this->excel([
             ['Leave ID', 'Employee ID', 'Employee Name', 'Application', 'Type', 'Date Filed', 'Date From', 'Date To', 'Total Hours', 'Status'],
             ['L-FAC', '26-0201', 'Early, Faculty', 'Vacation Leave', 'With Pay', '2026-11-01', '2026-11-27', '2026-11-27', 8, 'APPROVED'],
+            ['L-NEW-FAC', '26-0204', 'New, Faculty', 'Vacation Leave', 'With Pay', '2026-11-01', '2026-11-27', '2026-11-27', 8, 'APPROVED'],
             ['L-ASP', '26-0202', 'Eligible, Admin', 'Vacation Leave', 'With Pay', '2026-11-01', '2026-11-27', '2026-11-27', 8, 'APPROVED'],
             ['L-PT', '26-0203', 'Part Time, Faculty', 'Vacation Leave', 'With Pay', '2026-11-01', '2026-11-27', '2026-11-27', 8, 'APPROVED'],
         ], 'eligibility_leaves.xlsx');
 
         $this->as(User::TYPE_HR)->post(route('leaves.upload'), ['leaves_file' => $file])->assertSessionHasNoErrors();
 
-        $this->assertSame('absent', AttendanceRecord::query()->where('employee_id', $faculty->id)->whereDate('record_date', '2026-11-27')->value('status'));
+        $this->assertSame('approved', LeaveRequest::query()->where('source_leave_id', 'L-FAC')->value('status'));
+        $this->assertSame('present', $existingAbsentRecord->fresh()->status);
+        $this->assertSame('08:05', $existingAbsentRecord->fresh()->time_in->format('H:i'));
+        $this->assertSame('Auto-fulfilled from approved leave', $existingAbsentRecord->fresh()->schedule_notes);
+        $this->assertSame('absent', $uncoveredAbsentRecord->fresh()->status);
+        $this->assertSame('absent', $noCreditAbsentRecord->fresh()->status);
         $this->assertSame('present', AttendanceRecord::query()->where('employee_id', $asp->id)->whereDate('record_date', '2026-11-27')->value('status'));
         $this->assertSame('absent', AttendanceRecord::query()->where('employee_id', $partTime->id)->whereDate('record_date', '2026-11-27')->value('status'));
-        $this->assertSame(0.0, (float) LeaveBalance::query()->where('employee_id', $faculty->id)->where('leave_type', 'Vacation Leave')->value('remaining_days'));
+        $this->assertSame(12.0, (float) LeaveBalance::query()->where('employee_id', $faculty->id)->where('leave_type', 'Vacation Leave')->value('remaining_days'));
+        $this->assertSame(0.0, (float) LeaveBalance::query()->where('employee_id', $earlyFaculty->id)->where('leave_type', 'Vacation Leave')->value('remaining_days'));
         $this->assertSame(8.0, (float) LeaveBalance::query()->where('employee_id', $asp->id)->where('leave_type', 'Vacation Leave')->value('remaining_days'));
         $this->assertSame(0.0, (float) LeaveBalance::query()->where('employee_id', $partTime->id)->where('leave_type', 'Vacation Leave')->value('remaining_days'));
+    }
+
+    public function test_dtr_keeps_approved_leave_present_after_it_uses_the_last_credit(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-27 12:00:00'));
+
+        $employee = Employee::query()->create([
+            'employee_id' => '26-0210',
+            'first_name' => 'Last',
+            'last_name' => 'Credit',
+            'email' => 'last-credit@example.com',
+            'department_id' => Department::query()->create(['name' => 'SACE'])->id,
+            'position' => 'HR Officer',
+            'employment_type' => 'Admin Support Personnel',
+            'employment_status' => 'regular',
+            'hire_date' => '2024-05-27',
+        ]);
+
+        foreach (['2026-09-10', '2026-10-10'] as $usedDate) {
+            LeaveRequest::query()->create([
+                'employee_id' => $employee->id,
+                'leave_type' => 'Emergency Leave',
+                'start_date' => $usedDate,
+                'end_date' => $usedDate,
+                'days_deducted' => 1,
+                'status' => 'approved',
+            ]);
+        }
+
+        $file = $this->excel([
+            ['Leave ID', 'Employee ID', 'Employee Name', 'Application', 'Type', 'Date Filed', 'Date From', 'Date To', 'Total Hours', 'Status'],
+            ['L-LAST-EL', '26-0210', 'Last Credit', 'Emergency Leave', 'With Pay', '2026-11-01', '2026-11-27', '2026-11-27', 8, 'APPROVED'],
+        ], 'last_emergency_credit.xlsx');
+
+        $this->as(User::TYPE_HR)->post(route('leaves.upload'), ['leaves_file' => $file])->assertSessionHasNoErrors();
+
+        $record = AttendanceRecord::query()
+            ->where('employee_id', $employee->id)
+            ->whereDate('record_date', '2026-11-27')
+            ->firstOrFail();
+
+        $this->assertSame(0.0, (float) LeaveBalance::query()->where('employee_id', $employee->id)->where('leave_type', 'Emergency Leave')->value('remaining_days'));
+        $this->assertSame('present', $record->status);
+        $evaluation = app(EmployeeScheduleService::class)->evaluateDailyRecord(
+            $employee,
+            Carbon::parse('2026-11-27'),
+            null,
+            null,
+            $record->status,
+            $record->schedule_notes,
+        );
+        $this->assertSame('present', $evaluation['status']);
+        $this->get(route('timekeeping.dtr', [
+            'employee' => $employee->id,
+            'month' => 11,
+            'year' => 2026,
+            'attendance_range' => 'month',
+        ]))
+            ->assertOk()
+            ->assertSee('Present / Emergency Leave');
     }
 
     public function test_hr_and_admin_leave_management_show_the_leave_credit_rules(): void

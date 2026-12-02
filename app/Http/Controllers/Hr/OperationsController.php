@@ -435,6 +435,8 @@ class OperationsController extends Controller
                         $date,
                         $record?->time_in ? Carbon::parse($record->time_in)->format('H:i') : null,
                         $record?->time_out ? Carbon::parse($record->time_out)->format('H:i') : null,
+                        $record?->status,
+                        $record?->schedule_notes,
                     );
 
                     if ($evaluation['status'] === 'present' && ! in_array($evaluation['schedule_status'], ['non_working_day', 'no_schedule'], true)) {
@@ -1461,8 +1463,7 @@ class OperationsController extends Controller
     }
 
     /**
-     * Queue DTR entries for an approved leave according to policy and balances.
-     * Stores status as 'present' or 'absent' to align with existing model values.
+     * Queue DTR entries for an approved leave.
      *
      * @param array<string, array<string, mixed>> $queuedAttendanceRows
      */
@@ -1494,6 +1495,7 @@ class OperationsController extends Controller
 
         // Determine how many days may be covered by leave credits.
         $allocatable = $isDeductible && $remainingBalance !== null ? min($remainingBalance, $daysDeducted) : $daysDeducted;
+        $isAspOrFaculty = $this->isAspOrFacultyType($employee->employment_type);
 
         foreach (CarbonPeriod::create($periodStart, $periodEnd) as $date) {
             $recordDate = $date->toDateString();
@@ -1508,23 +1510,12 @@ class OperationsController extends Controller
                 continue;
             }
 
-            // Decide status per rules:
-            // - Non-deductible leaves requiring regular status need an eligible employee
-            // - Deductible leaves require credit eligibility and an available balance
-            // - Otherwise (auto-markable leave types) -> Present
             $status = 'absent';
             $notes = 'Approved leave: '.($policy['label'] ?? $storageType);
 
             if ($leaveBalanceService->isPartTimeEmployee($employee)) {
                 $status = 'absent';
                 $notes = 'Approved leave (part-time employee): '.($policy['label'] ?? $storageType);
-            } elseif (
-                ! $isDeductible
-                && ($policy['requires_regular'] ?? false)
-                && ! $isRegular
-            ) {
-                $status = 'absent';
-                $notes = 'Approved leave (non-regular): '.($policy['label'] ?? $storageType);
             } elseif ($isDeductible) {
                 if (! $leaveBalanceService->isEligibleForLeaveCreditsOn($employee, $date)) {
                     $status = 'absent';
@@ -1536,6 +1527,14 @@ class OperationsController extends Controller
                     $status = 'absent';
                     $notes = 'Approved leave exceeded balance: '.($policy['label'] ?? $storageType);
                 }
+            } elseif ($isAspOrFaculty) {
+                $status = 'present';
+            } elseif (
+                ($policy['requires_regular'] ?? false)
+                && ! $isRegular
+            ) {
+                $status = 'absent';
+                $notes = 'Approved leave (non-regular): '.($policy['label'] ?? $storageType);
             } else {
                 // Non-deductible and does not require WFH -> Present for all employees
                 $status = 'present';
@@ -1558,6 +1557,23 @@ class OperationsController extends Controller
         }
     }
 
+    private function isAspOrFacultyType(?string $employmentType): bool
+    {
+        $employmentType = strtolower(trim((string) $employmentType));
+
+        if (
+            str_contains($employmentType, 'part-time')
+            || str_contains($employmentType, 'part time')
+            || str_contains($employmentType, 'parttime')
+        ) {
+            return false;
+        }
+
+        return str_contains($employmentType, 'asp')
+            || str_contains($employmentType, 'admin support')
+            || str_contains($employmentType, 'faculty');
+    }
+
     /**
      * @param array<string, array<string, mixed>> $queuedAttendanceRows
      */
@@ -1573,21 +1589,35 @@ class OperationsController extends Controller
         $minDate = min($recordDates);
         $maxDate = max($recordDates);
 
-        $existingKeys = AttendanceRecord::query()
-            ->select(['employee_id', 'record_date'])
+        $existingRecords = AttendanceRecord::query()
+            ->select(['id', 'employee_id', 'record_date', 'status'])
             ->whereIn('employee_id', $employeeIds)
-            ->whereBetween('record_date', [$minDate, $maxDate])
+            ->whereDate('record_date', '>=', $minDate)
+            ->whereDate('record_date', '<=', $maxDate)
             ->get()
             ->mapWithKeys(fn (AttendanceRecord $record) => [
-                $record->employee_id.'|'.Carbon::parse($record->record_date)->toDateString() => true,
+                $record->employee_id.'|'.substr((string) $record->getRawOriginal('record_date'), 0, 10) => $record,
             ]);
+        $employeeTypes = Employee::query()
+            ->whereIn('id', $employeeIds)
+            ->pluck('employment_type', 'id');
 
         $now = now();
         $toInsert = [];
+        $toUpdate = [];
 
         foreach ($rows as $row) {
             $key = $row['employee_id'].'|'.$row['record_date'];
-            if ($existingKeys->has($key)) {
+            $existingRecord = $existingRecords->get($key);
+            if ($existingRecord) {
+                if (
+                    $existingRecord->status === 'absent'
+                    && $row['status'] === 'present'
+                    && $this->isAspOrFacultyType($employeeTypes->get($row['employee_id']))
+                ) {
+                    $toUpdate[] = $existingRecord->id;
+                }
+
                 continue;
             }
 
@@ -1596,15 +1626,25 @@ class OperationsController extends Controller
             $toInsert[] = $row;
         }
 
-        if (empty($toInsert)) {
-            return 0;
+        $updated = 0;
+        if ($toUpdate) {
+            $updated = DB::table('attendance_records')
+                ->whereIn('id', $toUpdate)
+                ->where('status', 'absent')
+                ->update([
+                    'status' => 'present',
+                    'schedule_notes' => 'Auto-fulfilled from approved leave',
+                    'updated_at' => $now,
+                ]);
         }
 
-        foreach (array_chunk($toInsert, 500) as $chunk) {
-            AttendanceRecord::insert($chunk);
+        if ($toInsert) {
+            foreach (array_chunk($toInsert, 500) as $chunk) {
+                AttendanceRecord::insert($chunk);
+            }
         }
 
-        return count($toInsert);
+        return count($toInsert) + $updated;
     }
 
     /**
@@ -1906,6 +1946,8 @@ class OperationsController extends Controller
                         $date,
                         $record?->time_in ? Carbon::parse($record->time_in)->format('H:i') : null,
                         $record?->time_out ? Carbon::parse($record->time_out)->format('H:i') : null,
+                        $record?->status,
+                        $record?->schedule_notes,
                     );
 
                     $statusLabel = match ($evaluation['schedule_status']) {

@@ -38,11 +38,11 @@ class ScheduleManagementController extends Controller
             ->with('department')
             ->when($search !== '', function ($query) use ($search): void {
                 $query->where(function ($employeeQuery) use ($search): void {
-                    $employeeQuery->where('first_name', 'ilike', '%'.$search.'%')
-                        ->orWhere('last_name', 'ilike', '%'.$search.'%')
-                        ->orWhere('email', 'ilike', '%'.$search.'%')
+                    $employeeQuery->where('first_name', 'like', '%'.$search.'%')
+                        ->orWhere('last_name', 'like', '%'.$search.'%')
+                        ->orWhere('email', 'like', '%'.$search.'%')
                         ->orWhereHas('department', function ($departmentQuery) use ($search): void {
-                            $departmentQuery->where('name', 'ilike', '%'.$search.'%');
+                            $departmentQuery->where('name', 'like', '%'.$search.'%');
                         });
                 });
             })
